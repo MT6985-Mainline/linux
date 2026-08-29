@@ -74,3 +74,4 @@ obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
 obj-$(CONFIG_XAGA_MARKER_WRITER)	+= xaga-marker-writer.o
 obj-$(CONFIG_MTK_CMDQ_MBOX_EXT)	+= mediatek/
+obj-$(CONFIG_MTK_COMBO)		+= mediatek/
