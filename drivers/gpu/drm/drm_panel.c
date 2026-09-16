@@ -595,6 +595,10 @@ static void drm_panel_init(struct drm_panel *panel, struct device *dev,
 void drm_panel_add(struct drm_panel *panel)
 {
 	drm_panel_get(panel);
+	if (!panel->followers.next) {
+		mutex_init(&panel->follower_lock);
+		INIT_LIST_HEAD(&panel->followers);
+	}
 	mutex_lock(&panel_lock);
 	list_add_tail(&panel->list, &panel_list);
 	mutex_unlock(&panel_lock);
