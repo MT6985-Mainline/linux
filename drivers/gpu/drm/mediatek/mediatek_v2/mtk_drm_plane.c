@@ -160,25 +160,20 @@ static struct mtk_drm_property mtk_plane_property[PLANE_PROP_MAX] = {
 	{DRM_MODE_PROP_ATOMIC, "OVL_CSC_SET_COLORTRANSFORM", 0, ULONG_MAX, 0},
 };
 
-static void mtk_plane_reset(struct drm_plane *plane)
+static struct drm_plane_state *mtk_plane_create_state(struct drm_plane *plane)
 {
 	struct mtk_plane_state *state;
 
-	if (plane->state) {
-		__drm_atomic_helper_plane_destroy_state(plane->state);
+	state = kzalloc(sizeof(*state), GFP_KERNEL);
+	if (!state)
+		return ERR_PTR(-ENOMEM);
 
-		state = to_mtk_plane_state(plane->state);
-		memset(state, 0, sizeof(*state));
-	} else {
-		state = kzalloc(sizeof(*state), GFP_KERNEL);
-		if (!state)
-			return;
-		plane->state = &state->base;
-	}
+	__drm_atomic_helper_plane_state_init(&state->base, plane);
 	state->prop_val[PLANE_PROP_ALPHA_CON] = 0x1;
 	state->prop_val[PLANE_PROP_PLANE_ALPHA] = 0xFF;
-	state->base.plane = plane;
 	state->pending.format = DRM_FORMAT_RGB565;
+
+	return &state->base;
 }
 
 static struct drm_plane_state *
@@ -299,7 +294,7 @@ static const struct drm_plane_funcs mtk_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane = drm_atomic_helper_disable_plane,
 	.destroy = drm_plane_cleanup,
-	.reset = mtk_plane_reset,
+	.atomic_create_state = mtk_plane_create_state,
 	.atomic_duplicate_state = mtk_plane_duplicate_state,
 	.atomic_destroy_state = mtk_drm_plane_destroy_state,
 	.atomic_set_property = mtk_plane_atomic_set_property,

@@ -15,7 +15,7 @@
 #include "display_recorder.h"
 #endif
 #include <drm/drm_crtc_helper.h>
-#include <drm/drm_fb_helper.h>
+#include <drm/clients/drm_fbdev_helper.h>
 #include <drm/drm_gem.h>
 #include <drm/mediatek_drm.h>
 #include <drm/drm_modes.h>
