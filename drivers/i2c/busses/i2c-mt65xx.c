@@ -561,6 +561,7 @@ static const struct of_device_id mtk_i2c_of_match[] = {
 	{ .compatible = "mediatek,mt8188-i2c", .data = &mt8188_compat },
 	{ .compatible = "mediatek,mt8192-i2c", .data = &mt8192_compat },
 	{ .compatible = "mediatek,mt6895-i2c", .data = &mt6895_compat },
+	{ .compatible = "mediatek,mt6983-i2c", .data = &mt6895_compat },
 	{}
 };
 MODULE_DEVICE_TABLE(of, mtk_i2c_of_match);
@@ -1398,6 +1399,8 @@ static irqreturn_t mtk_i2c_irq(int irqno, void *dev_id)
 	u16 intr_stat;
 
 	intr_stat = mtk_i2c_readw(i2c, OFFSET_INTR_STAT);
+	if (!intr_stat)
+		return IRQ_NONE;
 	mtk_i2c_writew(i2c, intr_stat, OFFSET_INTR_STAT);
 
 	/*
