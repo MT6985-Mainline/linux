@@ -413,7 +413,8 @@ static const struct scp_domain_data scp_domain_mt6985_spm_data[] = {
 			BUS_PROT_IGN(MT6985_VLP_TYPE, 0x0214, 0x0218, 0x0210, 0x0220,
 				MT6985_VLP_AXI_PROT_EN_UFS0_2ND),
 		},
-		.caps = MTK_SCPD_SRAM_ISO | MTK_SCPD_IS_PWR_CON_ON,
+		.caps = MTK_SCPD_SRAM_ISO | MTK_SCPD_IS_PWR_CON_ON |
+			MTK_SCPD_ALWAYS_ON,
 	},
 	[MT6985_POWER_DOMAIN_UFS0_PHY_SHUTDOWN] = {
 		.name = "ufs0_phy_shutdown",
@@ -425,7 +426,7 @@ static const struct scp_domain_data scp_domain_mt6985_spm_data[] = {
 				MT6985_UFSCFG_AO_PROT_EN_UFS_UFS0_PHY),
 		},
 		.caps = MTK_SCPD_SRAM_ISO | MTK_SCPD_IS_PWR_CON_ON |
-			MTK_SCPD_NON_CPU_RTFF,
+			MTK_SCPD_NON_CPU_RTFF | MTK_SCPD_ALWAYS_ON,
 	},
 	[MT6985_POWER_DOMAIN_PEXTP_MAC0_SHUTDOWN] = {
 		.name = "pextp_mac0_shutdown",
