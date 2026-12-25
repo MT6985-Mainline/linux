@@ -244,8 +244,10 @@ static const struct irq_domain_ops mt6375_domain_ops = {
 static irqreturn_t mt6375_irq_handler(int irq, void *data)
 {
 	struct mt6375_data *ddata = data;
+	unsigned int virq = irq_find_mapping(ddata->domain, MT6375_GM30_EVT);
 
-	generic_handle_irq(irq_find_mapping(ddata->domain, MT6375_GM30_EVT));
+	if (virq)
+		generic_handle_irq(virq);
 	return IRQ_WAKE_THREAD;
 }
 
@@ -313,9 +315,9 @@ static int mt6375_add_irq_chip(struct mt6375_data *ddata)
 	ddata->irq_chip.irq_disable = mt6375_irq_disable;
 	ddata->irq_chip.irq_enable = mt6375_irq_enable;
 
-	ddata->domain = irq_domain_add_linear(ddata->dev->of_node,
-					      MT6375_IRQ_REGS * 8,
-					      &mt6375_domain_ops, ddata);
+	ddata->domain = irq_domain_create_linear(dev_fwnode(ddata->dev),
+						 MT6375_IRQ_REGS * 8,
+						 &mt6375_domain_ops, ddata);
 	if (!ddata->domain) {
 		dev_err(ddata->dev, "failed to create irq domain\n");
 		return -ENOMEM;

@@ -210,7 +210,11 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
     if (!priv->tcpci_data.regmap)
         return dev_err_probe(dev, -ENODEV, "Failed to get parent regmap\n");
 
-    irq = platform_get_irq_byname(pdev, "PD_IRQB");
+    irq = platform_get_irq_byname_optional(pdev, "PD_IRQB");
+    if (irq <= 0)
+        irq = platform_get_irq_byname_optional(pdev, "pd_evt");
+    if (irq <= 0)
+        irq = platform_get_irq(pdev, 0);
     if (irq < 0)
         return irq;
 

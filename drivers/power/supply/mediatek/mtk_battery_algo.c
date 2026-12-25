@@ -29,7 +29,7 @@ void set_fg_time(struct mtk_battery *gm, int _time)
 	end_time.tv_sec = tmp_time_now.tv_sec + _time;
 
 	ktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);
-	alarm_start(&gm->tracking_timer, ktime);
+	alarm_start_timer(&gm->tracking_timer, ktime, false);
 }
 
 int get_d0_c_soc_cust(struct mtk_battery *gm, int value)

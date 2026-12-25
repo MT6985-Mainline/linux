@@ -3472,7 +3472,7 @@ static void power_misc_handler(void *arg)
 		end_time.tv_sec = tmp_time_now.tv_sec + secs;
 		ktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);
 
-		alarm_start(&sdd->kthread_fgtimer, ktime);
+		alarm_start_timer(&sdd->kthread_fgtimer, ktime, false);
 		bm_debug("%s:set new alarm timer:%ds\n",
 			__func__, secs);
 	}
