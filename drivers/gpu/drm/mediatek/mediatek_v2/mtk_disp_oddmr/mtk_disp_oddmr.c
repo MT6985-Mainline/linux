@@ -1410,6 +1410,21 @@ static void mtk_oddmr_config(struct mtk_ddp_comp *comp,
 					REG_FLD_MASK(REG_OD_USER_WEIGHT), handle);
 			atomic_set(&g_oddmr_od_weight_trigger, 1);
 		}
+	} else if (is_oddmr_od_support || is_oddmr_dmr_support) {
+		/*
+		 * On cold boot, mtk_oddmr_prepare() runs before
+		 * mtk_disp_oddmr_config_overhead() and mtk_oddmr_fill_cfg(),
+		 * leaving is_oddmr_od_support and oddmr_priv->cfg zeroed so
+		 * ODDMR top/OD init and dual-pipe crop are skipped. Program
+		 * them here once overhead and dimensions are known so ODDMR
+		 * crops its tile overhead before DSC from the very first frame.
+		 */
+		mtk_oddmr_top_prepare(comp, NULL);
+		mtk_oddmr_write_cpu(comp, 0, DISP_ODDMR_TOP_RESERVE_1);
+		mtk_oddmr_write_cpu(comp, 0, DISP_ODDMR_TOP_RESERVE_2);
+		mtk_oddmr_write_cpu(comp, 0, DISP_ODDMR_TOP_RESERVE_3);
+		if (is_oddmr_od_support)
+			mtk_oddmr_od_prepare(comp, NULL);
 	}
 }
 
