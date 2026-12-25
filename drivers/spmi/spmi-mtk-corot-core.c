@@ -1153,9 +1153,9 @@ static int rcs_irq_register(struct platform_device *pdev,
 		return -ENOMEM;
 
 	arb->irq_chip = rcs_irq_chip;
-	arb->domain = irq_domain_add_linear(pdev->dev.of_node,
-					    SPMI_MAX_SLAVE_ID,
-					    &rcs_irq_domain_ops, arb);
+	arb->domain = irq_domain_create_linear(of_fwnode_handle(pdev->dev.of_node),
+					       SPMI_MAX_SLAVE_ID,
+					       &rcs_irq_domain_ops, arb);
 	if (!arb->domain) {
 		dev_notice(&pdev->dev, "Failed to create IRQ domain\n");
 		return -ENODEV;
