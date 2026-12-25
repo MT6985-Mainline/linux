@@ -11835,14 +11835,24 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 #if defined(CONFIG_PXLW_IRIS)
 		}
 #endif
-			dsi->bridge = of_drm_find_bridge(remote_node);
 			dsi->panel = of_drm_find_panel(remote_node);
+			dsi->bridge = of_drm_find_bridge(remote_node);
 			of_node_put(remote_node);
 			if (IS_ERR(dsi->panel)) {
 				ret = PTR_ERR(dsi->panel);
 				dsi->panel = NULL;
 				if (!dsi->bridge && ret != -EPROBE_DEFER)
 					goto error;
+			}
+			/*
+			 * Linux 7.4 registers an internal bridge on every
+			 * drm_panel in drm_panel_add(). mediatek_v2 manages
+			 * direct panels via its own DSI connector, so ignore
+			 * the panel's embedded bridge here.
+			 */
+			if (dsi->panel && dsi->bridge == &dsi->panel->bridge) {
+				drm_bridge_put(dsi->bridge);
+				dsi->bridge = NULL;
 			}
 			if (!dsi->bridge && !dsi->panel) {
 				dev_info(dev, "Waiting for bridge or panel driver\n");
