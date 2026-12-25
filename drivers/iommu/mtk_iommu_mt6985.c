@@ -1838,12 +1838,14 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 			mtk_iommu_mau_init(data);
 #endif
 		/*
-		 * XAGA bring-up: keep the MDP IOMMU runtime-resumed after GCE
-		 * attaches. If it is allowed to runtime-suspend, the MAU
-		 * backup/restore path can corrupt INT_MAIN_CONTROL/STA and GCE
-		 * thread22 loses its fetch path intermittently.
+		 * Keep both MDP_IOMMU and DISP_IOMMU runtime-resumed after
+		 * first attach: allowing runtime-suspend drops bclk and runs
+		 * ATF/MAU backup-restore, which leaves DISP_IOMMU (1e802000)
+		 * unable to serve larb0/OVL0_2L reads (causing SMI hang) and
+		 * corrupts MDP_IOMMU for GCE thread22.
 		 */
-		if (data->plat_data->iommu_id != MDP_IOMMU)
+		if (data->plat_data->iommu_id != MDP_IOMMU &&
+		    data->plat_data->iommu_id != DISP_IOMMU)
 			pm_runtime_put(m4udev);
 	}
 
@@ -2824,8 +2826,22 @@ out:
 		}
 		data->larb_imu[id].dev = &plarbdev->dev;
 
-		component_match_add_release(dev, &match, release_of,
-					    compare_of, larbnode);
+		/*
+		 * On MT6985, camera LARBs (e.g. larb17, larb35) are listed
+		 * under both DISP and MDP IOMMUs. Linux's component framework
+		 * allows each component device to bind to only one master, so
+		 * claim each LARB once to avoid permanently blocking the
+		 * second IOMMU master (disp_iommu / larb0).
+		 */
+		{
+			static DECLARE_BITMAP(claimed_larbs, MTK_LARB_NR_MAX);
+
+			if (id < MTK_LARB_NR_MAX && !test_and_set_bit(id, claimed_larbs))
+				component_match_add_release(dev, &match, release_of,
+							    compare_of, larbnode);
+			else
+				of_node_put(larbnode);
+		}
 	}
 
 	/* Get smi-common dev from the first larb. The reduced xaga DT keeps
@@ -2908,6 +2924,21 @@ skip_smi:
 				     "mtk-iommu.%pa", &ioaddr);
 	if (ret)
 		goto out_list_del;
+
+	/*
+	 * Mark init-power-on IOMMU domains active BEFORE iommu_device_register(),
+	 * which attaches devices and may immediately trigger runtime_suspend();
+	 * otherwise the first suspend sees POWER_OFF_STA and skips saving
+	 * data->reg, causing runtime_resume() to overwrite hardware regs with 0.
+	 */
+	if (data->plat_data->iommu_type == MM_IOMMU && disp_power_on) {
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, SAME_SUBSYS)) {
+			pd_sta[DISP_IOMMU] = POWER_ON_STA;
+			pd_sta[MDP_IOMMU] = POWER_ON_STA;
+		} else {
+			pd_sta[data->plat_data->iommu_id] = POWER_ON_STA;
+		}
+	}
 
 	ret = iommu_device_register(&data->iommu, &mtk_iommu_ops, dev);
 	if (ret)
@@ -3027,6 +3058,7 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_MAU_EN))
 		mtk_iommu_mau_reg_backup(data);
 #endif
+	data->reg_saved = true;
 
 	mtk_iommu_power_put(data);
 	spin_unlock_irqrestore(&data->tlb_lock, flags);
@@ -3061,7 +3093,7 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 	 * Uppon first resume, only enable the clk and return, since the values of the
 	 * registers are not yet set.
 	 */
-	if (!m4u_dom)
+	if (!m4u_dom || !data->reg_saved)
 		return 0;
 
 	spin_lock_irqsave(&data->tlb_lock, flags);
