@@ -501,6 +501,14 @@ static void lcm_panel_init(struct lcm *ctx)
 		iris_set_valid(3);
 		iris_enable(NULL);
 	}
+#else
+	/*
+	 * Stock Android runs iris_enable() (~40 ms) between releasing
+	 * reset_gpio and sending init_setting. Without IRIS enabled, wait
+	 * 50 ms so the DDIC finishes internal reset before receiving
+	 * init_setting (DSC 0x90/0x91, CASET/PASET, WRCTRLD 0x53).
+	 */
+	msleep(50);
 #endif
 	lcm_get_build_id();
 	push_table(ctx, init_setting,
