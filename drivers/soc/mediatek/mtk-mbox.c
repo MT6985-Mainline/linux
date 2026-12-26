@@ -359,6 +359,8 @@ int mtk_mbox_set_base_reg(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		return MBOX_PARA_ERR;
 
 	minfo = &(mbdev->info_table[mbox]);
+	if (!minfo->init_base_reg)
+		return MBOX_PLT_ERR;
 	writel(addr, minfo->init_base_reg);
 
 
@@ -749,10 +751,15 @@ int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 		return PTR_ERR(info->base);
 	info->slot = resource_size(res) / MBOX_SLOT_SIZE;
 
+	/* SRAM-backed mailboxes (e.g. MT6985 GPUEB) do not have mboxN_init. */
 	snprintf(name, sizeof(name), "mbox%u_init", mbox);
-	info->init_base_reg = devm_platform_ioremap_resource_byname(pdev, name);
-	if (IS_ERR(info->init_base_reg))
-		return PTR_ERR(info->init_base_reg);
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	info->init_base_reg = NULL;
+	if (res) {
+		info->init_base_reg = devm_ioremap_resource(dev, res);
+		if (IS_ERR(info->init_base_reg))
+			return PTR_ERR(info->init_base_reg);
+	}
 	snprintf(name, sizeof(name), "mbox%u_set", mbox);
 	info->set_irq_reg = devm_platform_ioremap_resource_byname(pdev, name);
 	if (IS_ERR(info->set_irq_reg))
