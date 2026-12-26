@@ -1474,6 +1474,17 @@ static void mtk_pcie_mt6985_connv3_power_on(struct device *dev)
 	if (IS_ERR(pinctrl))
 		return;
 
+	/* Clean cold power-cycle of MT6639 so BT/Wi-Fi never stay latched across warm reboots */
+	st = pinctrl_lookup_state(pinctrl, "bt_rst_off");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "pmic_clr");
+	if (!IS_ERR(st)) {
+		pinctrl_select_state(pinctrl, st);
+		msleep(30);
+	}
+
 	st = pinctrl_lookup_state(pinctrl, "ext32k_en");
 	if (!IS_ERR(st))
 		pinctrl_select_state(pinctrl, st);

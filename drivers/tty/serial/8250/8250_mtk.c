@@ -6,6 +6,7 @@
  * Author: Matthias Brugger <matthias.bgg@gmail.com>
  */
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -418,6 +419,9 @@ mtk8250_set_termios(struct uart_port *port, struct ktermios *termios,
 	else
 		mode = MTK_UART_FC_NONE;
 
+	if (port->mapbase == 0x11004000)
+		mode = MTK_UART_FC_NONE;
+
 	mtk8250_set_flow_ctrl(up, mode);
 
 	if (uart_console(port))
@@ -583,6 +587,110 @@ static int mtk8250_probe(struct platform_device *pdev)
 		/* Disable Rate Fix function */
 		writel(0x0, uart.port.membase +
 			(MTK_UART_RATE_FIX << uart.port.regshift));
+
+		/* Configure MT6985 uart3 reset, 26MHz clock, and direct UART_PAD mode */
+		{
+			u32 pw[4], pc[3], pr[3];
+
+			if (!of_property_read_u32_array(pdev->dev.of_node, "peri-reset-clr", pr, 3)) {
+				void __iomem *r_reg = ioremap(pr[0] & ~0xfff, 0x100);
+
+				if (r_reg) {
+					u32 sta = readl(r_reg);
+
+					writel(pr[2], r_reg + (pr[0] & 0xfff));
+					dev_info(&pdev->dev,
+						 "MT6985 UART reset sta=0x%x -> 0x%x\n",
+						 sta, readl(r_reg));
+					iounmap(r_reg);
+				}
+			}
+			if (!of_property_read_u32_array(pdev->dev.of_node, "peri-clock-con", pc, 3)) {
+				void __iomem *c_reg = ioremap(pc[0], 0x10);
+				void __iomem *topck = ioremap(0x10000000, 0x100);
+
+				if (topck) {
+					/* Switch TOPCKGEN CLK_CFG_6 uart_sel to 104MHz (univpll_d6_d4 = 2) */
+					writel(0x3, topck + 0x78);        /* CLK_CFG_6_CLR */
+					writel(0x2, topck + 0x74);        /* CLK_CFG_6_SET */
+					writel(0x01000000, topck + 0x04); /* CLK_CFG_UPDATE */
+					iounmap(topck);
+				}
+				if (c_reg) {
+					u32 before = readl(c_reg);
+					u32 after = (before & ~pc[1]) | pc[2];
+
+					writel(after, c_reg);
+					dev_info(&pdev->dev,
+						 "MT6985 UART clk_con 0x%x: 0x%x -> 0x%x (104MHz)\n",
+						 pc[0], before, readl(c_reg));
+					iounmap(c_reg);
+				}
+			}
+			if (!of_property_read_u32_array(pdev->dev.of_node, "peri-wakeup", pw, 4)) {
+				void __iomem *peri = ioremap(pw[0] & ~0xfff, 0x100);
+				void __iomem *hub = ioremap(0x11005400, 0x100);
+
+				if (peri) {
+					u32 cg_before = readl(peri + 0x14);
+					u32 wu_before = readl(peri + (pw[0] & 0xfff));
+
+					/* Ungate UARTHUB clocks (PERI_CG_1 bits 25:23) */
+					writel(0x3800000, peri + 0x30);
+					/* Select UARTHUB mode (PERI_UART_WAKEUP bit 4 = 0) */
+					writel(wu_before & ~BIT(4), peri + (pw[0] & 0xfff));
+					dev_info(&pdev->dev,
+						 "MT6985 UARTHUB cg=0x%x->0x%x wu=0x%x->0x%x\n",
+						 cg_before, readl(peri + 0x14),
+						 wu_before, readl(peri + (pw[0] & 0xfff)));
+					iounmap(peri);
+				}
+				if (hub) {
+					void __iomem *hub_all = ioremap(0x11005000, 0x500);
+					u32 con2_before;
+
+					if (hub_all) {
+						void __iomem *cmm = hub_all + 0x000;
+						void __iomem *dev0 = hub_all + 0x100;
+						void __iomem *intf = hub_all + 0x400;
+						void __iomem *u;
+						int idx;
+
+						for (idx = 0; idx < 2; idx++) {
+							u = idx ? dev0 : cmm;
+							/* 115200 @ 104MHz UARTHUB clock */
+							writel(0x1,  u + 0x9c); /* FEATURE_SEL */
+							writel(0x3,  u + 0x24); /* HIGHSPEED */
+							writel(0xe0, u + 0x28); /* SAMPLE_COUNT */
+							writel(0x70, u + 0x2c); /* SAMPLE_POINT */
+							writel(0x4,  u + 0x90); /* DLL */
+							writel(0xf6, u + 0x54); /* FRACDIV_L */
+							writel(0x1,  u + 0x58); /* FRACDIV_M */
+							writel(0x3,  u + 0x0c); /* LCR 8N1 */
+							writel(0x3,  u + 0x4c); /* DMA_EN */
+							writel(0x87, u + 0x08); /* FCR */
+						}
+						/* Enable DEV0 TX/RX request */
+						writel(0x3, intf + 0x04);
+						/* Trigger INTFHUB SW ON (CON4 bit 0) & clear pending req IRQs */
+						writel(0x7, intf + 0xd8); /* IRQ_MASK = mask all */
+						writel(0x7, intf + 0xd4); /* IRQ_CLR */
+						writel(0x1, intf + 0xf0); /* CON4.intfhub_sw_on_trg = 1 */
+						udelay(50);
+						/* CON2: intfhub_bypass=1 (bit 2), crc_en=0 (bit 1) */
+						con2_before = readl(intf + 0xc8);
+						writel((con2_before & ~BIT(1)) | BIT(2), intf + 0xc8);
+						dev_info(&pdev->dev,
+							 "MT6985 UARTHUB init: CON2=0x%x->0x%x DEV0_STA=0x%x STA0=0x%x IRQ=0x%x\n",
+							 con2_before, readl(intf + 0xc8),
+							 readl(intf + 0x00), readl(intf + 0xe0),
+							 readl(intf + 0xd0));
+						iounmap(hub_all);
+					}
+					iounmap(hub);
+				}
+			}
+		}
 	}
 
 	platform_set_drvdata(pdev, data);

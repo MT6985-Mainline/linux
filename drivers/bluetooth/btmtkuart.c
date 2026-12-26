@@ -17,6 +17,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pci.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
@@ -40,6 +41,7 @@
 #define BTMTKUART_REQUIRED_WAKEUP	4
 
 #define BTMTKUART_FLAG_STANDALONE_HW	 BIT(0)
+#define BTMTKUART_FLAG_CONNAC3		 BIT(1)
 
 struct mtk_stp_hdr {
 	u8	prefix;
@@ -84,8 +86,10 @@ struct btmtkuart_dev {
 
 #define btmtkuart_is_standalone(bdev)	\
 	((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
+#define btmtkuart_is_connac3(bdev)	\
+	((bdev)->data->flags & BTMTKUART_FLAG_CONNAC3)
 #define btmtkuart_is_builtin_soc(bdev)	\
-	!((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
+	!((bdev)->data->flags & (BTMTKUART_FLAG_STANDALONE_HW | BTMTKUART_FLAG_CONNAC3))
 
 static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 			    struct btmtk_hci_wmt_params *wmt_params)
@@ -96,11 +100,13 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 	struct btmtk_hci_wmt_evt *wmt_evt;
 	struct btmtk_hci_wmt_cmd *wc;
 	struct btmtk_wmt_hdr *hdr;
+	bool patch_acl = btmtkuart_is_connac3(bdev) &&
+		wmt_params->op == BTMTK_WMT_PATCH_DWNLD && wmt_params->flag;
 	int err;
 
 	/* Send the WMT command and wait until the WMT event returns */
 	hlen = sizeof(*hdr) + wmt_params->dlen;
-	if (hlen > 255) {
+	if (hlen > (patch_acl ? 1983 : 255)) {
 		err = -EINVAL;
 		goto err_free_skb;
 	}
@@ -120,7 +126,24 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 
 	set_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
 
-	err = __hci_cmd_send(hdev, 0xfc6f, hlen, wc);
+	if (patch_acl) {
+		struct sk_buff *skb;
+
+		skb = bt_skb_alloc(HCI_ACL_HDR_SIZE + hlen, GFP_KERNEL);
+		if (!skb) {
+			err = -ENOMEM;
+		} else {
+			put_unaligned_le16(0xfc6f, skb_put(skb, 2));
+			put_unaligned_le16(hlen, skb_put(skb, 2));
+			skb_put_data(skb, wc, hlen);
+			hci_skb_pkt_type(skb) = HCI_ACLDATA_PKT;
+			err = hdev->send(hdev, skb);
+			if (err < 0)
+				kfree_skb(skb);
+		}
+	} else {
+		err = __hci_cmd_send(hdev, 0xfc6f, hlen, wc);
+	}
 	if (err < 0) {
 		clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
 		goto err_free_wc;
@@ -172,6 +195,15 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 			status = BTMTK_WMT_PATCH_UNDONE;
 		else
 			status = BTMTK_WMT_PATCH_DONE;
+		break;
+	case BTMTK_WMT_PATCH_DWNLD:
+	case BTMTK_WMT_CBMCU_DWNLD:
+		if (wmt_evt->whdr.flag == 2)
+			status = BTMTK_WMT_PATCH_DONE;
+		else if (wmt_evt->whdr.flag == 1)
+			status = BTMTK_WMT_PATCH_PROGRESS;
+		else
+			status = BTMTK_WMT_PATCH_UNDONE;
 		break;
 	case BTMTK_WMT_FUNC_CTRL:
 		if (!skb_pull_data(bdev->evt_skb,
@@ -363,6 +395,19 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 	int sz_left = count, sz_h4, adv;
 	int err;
 
+	if (btmtkuart_is_connac3(bdev)) {
+		bdev->rx_skb = h4_recv_buf(&bdev->hu, bdev->rx_skb, data,
+					   count, mtk_recv_pkts,
+					   ARRAY_SIZE(mtk_recv_pkts));
+		if (IS_ERR(bdev->rx_skb)) {
+			err = PTR_ERR(bdev->rx_skb);
+			bt_dev_err(bdev->hdev,
+				   "Frame reassembly failed (%d)", err);
+			bdev->rx_skb = NULL;
+		}
+		return;
+	}
+
 	while (sz_left > 0) {
 		/*  The serial data received from MT7622 BT controller is
 		 *  at all time padded around with the STP header and tailer.
@@ -454,6 +499,17 @@ static int btmtkuart_open(struct hci_dev *hdev)
 			goto  err_serdev_close;
 		}
 
+		serdev_device_set_flow_control(bdev->serdev, false);
+	}
+
+	if (btmtkuart_is_connac3(bdev)) {
+		serdev_device_set_flow_control(bdev->serdev, false);
+		err = serdev_device_set_baudrate(bdev->serdev, 115200);
+		if (err < 0) {
+			bt_dev_err(hdev, "Unable to set baudrate UART device %s",
+				   dev_name(&bdev->serdev->dev));
+			goto err_serdev_close;
+		}
 		serdev_device_set_flow_control(bdev->serdev, false);
 	}
 
@@ -617,6 +673,44 @@ static int btmtkuart_setup(struct hci_dev *hdev)
 
 	calltime = ktime_get();
 
+	if (btmtkuart_is_connac3(bdev)) {
+		/* CONNAC3 (MT6639) ROM handshake: query UART baud */
+		wmt_params.op = 0x04;
+		wmt_params.flag = 0x02;
+		wmt_params.dlen = 0;
+		wmt_params.data = NULL;
+		wmt_params.status = NULL;
+
+		err = mtk_hci_wmt_sync(hdev, &wmt_params);
+		if (err < 0) {
+			bt_dev_err(hdev, "MT6639 query uart failed (%d)", err);
+			return err;
+		}
+
+		err = btmtk_setup_firmware_79xx(hdev, bdev->data->fwname,
+						mtk_hci_wmt_sync, 0x6639);
+		if (err < 0)
+			return err;
+
+		wmt_params.op = BTMTK_WMT_FUNC_CTRL;
+		wmt_params.flag = 0;
+		wmt_params.dlen = sizeof(param);
+		wmt_params.data = &param;
+		wmt_params.status = NULL;
+
+		err = mtk_hci_wmt_sync(hdev, &wmt_params);
+		if (err < 0) {
+			bt_dev_err(hdev, "MT6639 func ctrl on failed (%d)", err);
+			return err;
+		}
+
+		rettime = ktime_get();
+		delta = ktime_sub(rettime, calltime);
+		duration = (unsigned long long)ktime_to_ns(delta) >> 10;
+		bt_dev_info(hdev, "MT6639 Bluetooth setup in %llu usecs", duration);
+		return 0;
+	}
+
 	/* Wakeup MCUSYS is required for certain devices before we start to
 	 * do any setups.
 	 */
@@ -750,6 +844,12 @@ static int btmtkuart_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 	/* Prepend skb with frame type */
 	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
 
+	if (btmtkuart_is_connac3(bdev)) {
+		skb_queue_tail(&bdev->txq, skb);
+		btmtkuart_tx_wakeup(bdev);
+		return 0;
+	}
+
 	/* Make sure that there is enough rooms for STP header and trailer */
 	if (unlikely(skb_headroom(skb) < sizeof(*shdr)) ||
 	    (skb_tailroom(skb) < MTK_STP_TLR_SIZE)) {
@@ -856,6 +956,14 @@ static int btmtkuart_probe(struct serdev_device *serdev)
 	bdev->data = of_device_get_match_data(&serdev->dev);
 	if (!bdev->data)
 		return -ENODEV;
+
+	if (btmtkuart_is_connac3(bdev)) {
+		struct pci_dev *pdev = pci_get_device(0x14c3, 0x6639, NULL);
+
+		if (!pdev)
+			return -EPROBE_DEFER;
+		pci_dev_put(pdev);
+	}
 
 	bdev->serdev = serdev;
 	serdev_device_set_drvdata(serdev, bdev);
@@ -988,11 +1096,17 @@ static const struct btmtkuart_data mt7668_data __maybe_unused = {
 	.fwname = FIRMWARE_MT7668,
 };
 
+static const struct btmtkuart_data mt6639_data __maybe_unused = {
+	.flags = BTMTKUART_FLAG_CONNAC3,
+	.fwname = "mediatek/mt7927/BT_RAM_CODE_MT6639_1u_1_hdr.bin",
+};
+
 #ifdef CONFIG_OF
 static const struct of_device_id mtk_of_match_table[] = {
 	{ .compatible = "mediatek,mt7622-bluetooth", .data = &mt7622_data},
 	{ .compatible = "mediatek,mt7663u-bluetooth", .data = &mt7663_data},
 	{ .compatible = "mediatek,mt7668u-bluetooth", .data = &mt7668_data},
+	{ .compatible = "mediatek,mt6639-bluetooth", .data = &mt6639_data},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mtk_of_match_table);

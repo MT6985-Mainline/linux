@@ -3507,13 +3507,13 @@
 		};
 
 		uart3: serial@11004000 {
-			compatible = "mediatek,mt6985-uart";
+			compatible = "mediatek,mt6577-uart";
 			reg = <0x00 0x11004000 0x00 0x1000>;
 			interrupts = <0x00 0xfd 0x04 0x00>;
 			clocks = <0x90 0x51 0x03>;
 			clock-names = "baud", "bus";
-			dmas = <0x8f 0x06 0x8f 0x07>;
-			dma-names = "tx", "rx";
+			pinctrl-names = "default";
+			pinctrl-0 = <&bt_uart3_pins>;
 			peri-clock-con = <0x11036020 0xf00 0x800>;
 			peri-wakeup = <0x11036050 0x03 0x03 0x01>;
 			peri-wakeup-sta = <0x11036054>;
@@ -3522,7 +3522,12 @@
 			peri-reset-clr = <0x11036008 0x80000 0x80000>;
 			uart_line = <0x03>;
 			hub-baud = <0xb71b00>;
+			status = "okay";
 			phandle = <0x209>;
+
+			bluetooth {
+				compatible = "mediatek,mt6639-bluetooth";
+			};
 		};
 
 		mtk_leds: mtk_leds {
@@ -3703,6 +3708,17 @@
 
 				pins_cmd2_dat {
 					pinmux = <0xe100>;
+					input-enable;
+					bias-pull-up;
+				};
+			};
+
+			bt_uart3_pins: bt_uart3_pins {
+				pins_tx {
+					pinmux = <0xe002>;
+				};
+				pins_rx {
+					pinmux = <0xe102>;
 					input-enable;
 					bias-pull-up;
 				};
@@ -10094,7 +10110,7 @@
 			interrupt-map-mask = <0x00 0x00 0x00 0x07>;
 			interrupt-map = <0x00 0x00 0x00 0x01 0x12a 0x00 0x00 0x00 0x00 0x02 0x12a 0x01 0x00 0x00 0x00 0x03 0x12a 0x02 0x00 0x00 0x00 0x04 0x12a 0x03>;
 			phandle = <0x272>;
-			pinctrl-names = "default", "sleep", "ext32k_en", "combo_pre_on", "pmic_en", "faultb_en", "combo_on", "wf_rst_on", "bt_rst_on";
+			pinctrl-names = "default", "sleep", "ext32k_en", "combo_pre_on", "pmic_en", "faultb_en", "combo_on", "wf_rst_on", "bt_rst_on", "pmic_clr", "bt_rst_off";
 			pinctrl-0 = <0x37d>;
 			pinctrl-1 = <0x37e>;
 			pinctrl-2 = <0xd1>;
@@ -10104,6 +10120,8 @@
 			pinctrl-6 = <0xcf>;
 			pinctrl-7 = <0xdc>;
 			pinctrl-8 = <0xd7>;
+			pinctrl-9 = <0xca>;
+			pinctrl-10 = <0xd8>;
 
 			pcie_intc0: interrupt-controller {
 				interrupt-controller;
@@ -11303,6 +11321,7 @@
 						regulator-max-microvolt = <0x325aa0>;
 						regulator-enable-ramp-delay = <0xd2>;
 						regulator-allowed-modes = <0x00 0x02>;
+						regulator-always-on;
 						phandle = <0x2b4>;
 						regulator-boot-on;
 					};
