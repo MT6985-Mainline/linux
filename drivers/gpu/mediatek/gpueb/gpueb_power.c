@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * MT6895 GPUEB power handshake for mainline panthor.
+ * MT6985 GPUEB power handshake for mainline panthor.
  *
  * This is the minimal client needed by the Mali CSF driver: tell the GPUEB
  * firmware where the shared status/debug memory is, then ask it to release
@@ -13,7 +13,7 @@
 #include <linux/of.h>
 #include <linux/printk.h>
 #include <linux/seq_file.h>
-#include <linux/soc/mediatek/mt6895_gpueb.h>
+#include <linux/soc/mediatek/mt6985_gpueb.h>
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
 
 #include "gpueb_ipi.h"
@@ -25,26 +25,8 @@ static struct gpufreq_ipi_data gpueb_power_recv_msg;
 static int gpueb_power_channel = -1;
 static bool gpueb_power_registered;
 
-/*
- * Debug view straight into the EB's shared status page: whatever the
- * firmware believes the current OPP indexes, frequencies, voltages and
- * limiters are. Field order mirrors downstream's struct
- * gpufreq_shared_status.
- */
 static int gpueb_gpufreq_status_show(struct seq_file *s, void *unused)
 {
-	static const char * const names[] = {
-		"cur_oppidx_gpu", "cur_oppidx_stack", "opp_num_gpu",
-		"opp_num_stack", "cur_fgpu", "cur_fstack", "cur_vgpu",
-		"cur_vstack", "cur_vsram_gpu", "cur_vsram_stack",
-		"cur_power_gpu", "cur_power_stack", "max_power_gpu",
-		"max_power_stack", "min_power_gpu", "min_power_stack",
-		"cur_ceiling_gpu", "cur_floor_gpu", "cur_ceiling_stack",
-		"cur_floor_stack", "cur_c_limiter_gpu", "cur_f_limiter_gpu",
-		"cur_c_limiter_stack", "cur_f_limiter_stack", "power_control",
-		"dvfs_state", "shader_present", "power_count", "aging_enable",
-		"avs_enable", "sb_version", "ptp_version",
-	};
 	phys_addr_t va = gpueb_get_reserve_mem_virt_by_name("MEM_ID_GPUFREQ");
 	u32 *p = (u32 *)(uintptr_t)va;
 	unsigned int i;
@@ -54,12 +36,6 @@ static int gpueb_gpufreq_status_show(struct seq_file *s, void *unused)
 		return 0;
 	}
 
-	BUILD_BUG_ON(ARRAY_SIZE(names) != 32);
-	for (i = 0; i < ARRAY_SIZE(names); i++)
-		seq_printf(s, "%-20s %11d (0x%08x)\n", names[i],
-			   (int)p[i], p[i]);
-
-	seq_puts(s, "-- raw --\n");
 	for (i = 0; i < 64; i++)
 		seq_printf(s, "%08x%c", p[i], (i % 8 == 7) ? '\n' : ' ');
 
@@ -86,8 +62,11 @@ static int gpueb_power_init_locked(void)
 
 	ret = mtk_ipi_register(&gpueb_ipidev, gpueb_power_channel, NULL, NULL,
 			       &gpueb_power_recv_msg);
-	if (ret != IPI_ACTION_DONE && ret != IPI_DUPLEX)
+	if (ret != IPI_ACTION_DONE && ret != IPI_DUPLEX) {
+		pr_err("MT6985-GPUEB: mtk_ipi_register(ch=%d) failed: %d\n",
+		       gpueb_power_channel, ret);
 		return -EIO;
+	}
 
 	shared_mem_pa = gpueb_get_reserve_mem_phys_by_name("MEM_ID_GPUFREQ");
 	shared_mem_size = gpueb_get_reserve_mem_size_by_name("MEM_ID_GPUFREQ");
@@ -95,25 +74,25 @@ static int gpueb_power_init_locked(void)
 		return -ENOMEM;
 
 	msg.cmd_id = CMD_INIT_SHARED_MEM;
-	msg.u.addr.status_base = shared_mem_pa;
-	msg.u.addr.status_size = GPUFREQ_STATUS_MEM_SZ;
-	msg.u.addr.debug_base = shared_mem_pa + GPUFREQ_STATUS_MEM_SZ;
-	msg.u.addr.debug_size = shared_mem_size - GPUFREQ_STATUS_MEM_SZ;
+	msg.u.shared_mem.base = shared_mem_pa;
+	msg.u.shared_mem.size = shared_mem_size;
 
 	ret = mtk_ipi_send_compl(&gpueb_ipidev, gpueb_power_channel,
 				 IPI_SEND_POLLING, &msg,
 				 GPUFREQ_IPI_DATA_LEN, IPI_TIMEOUT_MS);
-	if (ret != IPI_ACTION_DONE)
+	if (ret != IPI_ACTION_DONE) {
+		pr_err("MT6985-GPUEB: CMD_INIT_SHARED_MEM failed: %d\n", ret);
 		return -EIO;
+	}
 
 	gpueb_power_registered = true;
 	debugfs_create_file("gpueb_gpufreq_status", 0444, NULL, NULL,
 			    &gpueb_gpufreq_status_fops);
-	pr_info("XAGA-GPUEB: CMD_INIT_SHARED_MEM done\n");
+	pr_info("MT6985-GPUEB: CMD_INIT_SHARED_MEM done (pa=%pa sz=%pa ack=%d)\n",
+		&shared_mem_pa, &shared_mem_size,
+		gpueb_power_recv_msg.u.return_value);
 	return 0;
 }
-
-
 
 static int gpueb_power_commit_locked(int target, int oppidx)
 {
@@ -132,7 +111,7 @@ static int gpueb_power_commit_locked(int target, int oppidx)
 		return -EIO;
 
 	if (commit_count++ < 64)
-		pr_info("XAGA-GPUEB: COMMIT target=%u idx=%d transport=%d ack=%d\n",
+		pr_info("MT6985-GPUEB: COMMIT target=%u idx=%d transport=%d ack=%d\n",
 			target, oppidx, ret, gpueb_power_recv_msg.u.return_value);
 
 	if (gpueb_power_recv_msg.u.return_value < 0)
@@ -141,8 +120,7 @@ static int gpueb_power_commit_locked(int target, int oppidx)
 	return 0;
 }
 
-
-bool mt6895_gpueb_available(void)
+bool mt6985_gpueb_available(void)
 {
 	struct device_node *np;
 	bool available;
@@ -153,9 +131,9 @@ bool mt6895_gpueb_available(void)
 
 	return available;
 }
-EXPORT_SYMBOL_GPL(mt6895_gpueb_available);
+EXPORT_SYMBOL_GPL(mt6985_gpueb_available);
 
-int mt6895_gpueb_power_control(unsigned int power_on)
+int mt6985_gpueb_power_control(unsigned int power_on)
 {
 	struct gpufreq_ipi_data msg = {};
 	int ret;
@@ -173,6 +151,8 @@ int mt6895_gpueb_power_control(unsigned int power_on)
 				 IPI_SEND_POLLING, &msg,
 				 GPUFREQ_IPI_DATA_LEN, IPI_TIMEOUT_MS);
 	if (ret != IPI_ACTION_DONE) {
+		pr_err("MT6985-GPUEB: CMD_POWER_CONTROL(%u) failed: %d\n",
+		       power_on, ret);
 		ret = -EIO;
 		goto out;
 	}
@@ -182,26 +162,21 @@ int mt6895_gpueb_power_control(unsigned int power_on)
 	else
 		ret = 0;
 
-	/* Downstream gpufreq_v2 sends ONLY CMD_POWER_CONTROL here when the EB
-	 * owns DVFS; the firmware restores its own boot OPP internally. Never
-	 * commit OPP indexes from this path -- they are working-table indexes
-	 * and belong to the DVFS client via mt6895_gpueb_commit().
-	 */
-	pr_info("XAGA-GPUEB: power_control(%u) ret=%d\n", power_on, ret);
+	pr_info("MT6985-GPUEB: power_control(%u) ret=%d\n", power_on, ret);
 
 out:
 	mutex_unlock(&gpueb_power_lock);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(mt6895_gpueb_power_control);
+EXPORT_SYMBOL_GPL(mt6985_gpueb_power_control);
 
-int mt6895_gpueb_power_on(void)
+int mt6985_gpueb_power_on(void)
 {
-	return mt6895_gpueb_power_control(true);
+	return mt6985_gpueb_power_control(true);
 }
-EXPORT_SYMBOL_GPL(mt6895_gpueb_power_on);
+EXPORT_SYMBOL_GPL(mt6985_gpueb_power_on);
 
-int mt6895_gpueb_commit(unsigned int target, unsigned int oppidx)
+int mt6985_gpueb_commit(unsigned int target, unsigned int oppidx)
 {
 	int ret;
 
@@ -214,4 +189,4 @@ int mt6895_gpueb_commit(unsigned int target, unsigned int oppidx)
 	mutex_unlock(&gpueb_power_lock);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(mt6895_gpueb_commit);
+EXPORT_SYMBOL_GPL(mt6985_gpueb_commit);

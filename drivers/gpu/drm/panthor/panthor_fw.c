@@ -14,7 +14,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
-#include <linux/soc/mediatek/mt6895_gpueb.h>
+#include <linux/soc/mediatek/mt6985_gpueb.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_managed.h>
@@ -1142,9 +1142,10 @@ static int panthor_fw_start(struct panthor_device *ptdev)
 	panthor_irq_resume(&ptdev->fw->irq);
 
 #if IS_ENABLED(CONFIG_MTK_GPUEB)
-	if (of_machine_is_compatible("mediatek,mt6895") &&
-	    mt6895_gpueb_available()) {
-		ret = mt6895_gpueb_power_on();
+	if ((of_machine_is_compatible("mediatek,MT6985") ||
+	     of_machine_is_compatible("mediatek,mt6985")) &&
+	    mt6985_gpueb_available()) {
+		ret = mt6985_gpueb_power_on();
 		if (ret) {
 			drm_err(&ptdev->base,
 				"Failed to request GPUEB GPU power-on: %d\n", ret);
