@@ -6602,6 +6602,7 @@ static const struct file_operations mtk_drm_fops = {
 #ifdef CONFIG_COMPAT
 	.compat_ioctl = mtk_drm_compat_ioctl,
 #endif
+	.fop_flags = FOP_UNSIGNED_OFFSET,
 };
 
 static struct drm_driver mtk_drm_driver = {
@@ -7360,7 +7361,7 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	const __be32 *ranges = NULL;
 	bool mml_found = false;
 
-	pr_info("COROT r414 marker: complete MT6985 DRM, M12 panels and mi_disp\n");
+	pr_info("COROT r415 marker: complete MT6985 DRM, M12 panels and mi_disp\n");
 	disp_dbg_probe();
 	PanelMaster_probe();
 	DDPINFO("%s+\n", __func__);
