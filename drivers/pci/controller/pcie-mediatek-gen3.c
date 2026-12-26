@@ -26,6 +26,7 @@
 #include <linux/pci.h>
 #include <linux/pci-pwrctrl.h>
 #include <linux/phy/phy.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
@@ -1048,6 +1049,24 @@ static int mtk_pcie_en7581_power_up(struct mtk_gen3_pcie *pcie)
 	 */
 	msleep(PCIE_EN7581_RESET_TIME_MS);
 
+	if (!dev->pm_domain) {
+		static const struct dev_pm_domain_attach_data pd_data = {
+			.pd_flags = PD_FLAG_DEV_LINK_ON,
+		};
+		struct dev_pm_domain_list *pd_list = NULL;
+		int i;
+
+		err = devm_pm_domain_attach_list(dev, &pd_data, &pd_list);
+		if (err < 0) {
+			dev_warn(dev, "attach power-domains failed: %d\n", err);
+		} else if (pd_list) {
+			for (i = 0; i < pd_list->num_pds; i++)
+				pm_runtime_get_sync(pd_list->pd_devs[i]);
+			dev_info(dev, "MT6985: powered on %u PCIe power-domains\n",
+				 pd_list->num_pds);
+		}
+	}
+
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
 
@@ -1127,6 +1146,24 @@ static int mtk_pcie_power_up(struct mtk_gen3_pcie *pcie)
 
 	/* MAC power on and enable transaction layer clocks */
 	reset_control_deassert(pcie->mac_reset);
+
+	if (!dev->pm_domain) {
+		static const struct dev_pm_domain_attach_data pd_data = {
+			.pd_flags = PD_FLAG_DEV_LINK_ON,
+		};
+		struct dev_pm_domain_list *pd_list = NULL;
+		int i;
+
+		err = devm_pm_domain_attach_list(dev, &pd_data, &pd_list);
+		if (err < 0) {
+			dev_warn(dev, "attach power-domains failed: %d\n", err);
+		} else if (pd_list) {
+			for (i = 0; i < pd_list->num_pds; i++)
+				pm_runtime_get_sync(pd_list->pd_devs[i]);
+			dev_info(dev, "MT6985: powered on %u PCIe power-domains\n",
+				 pd_list->num_pds);
+		}
+	}
 
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
@@ -1428,9 +1465,139 @@ static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_en7581 = {
 	.flags = SKIP_PCIE_RSTB,
 };
 
+static void mtk_pcie_mt6985_connv3_power_on(struct device *dev)
+{
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *st;
+
+	pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(pinctrl))
+		return;
+
+	st = pinctrl_lookup_state(pinctrl, "ext32k_en");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "combo_pre_on");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "pmic_en");
+	if (!IS_ERR(st)) {
+		msleep(30);
+		pinctrl_select_state(pinctrl, st);
+		msleep(20);
+	}
+
+	st = pinctrl_lookup_state(pinctrl, "faultb_en");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "combo_on");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "wf_rst_on");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	st = pinctrl_lookup_state(pinctrl, "bt_rst_on");
+	if (!IS_ERR(st))
+		pinctrl_select_state(pinctrl, st);
+
+	msleep(50);
+	dev_info(dev, "MT6985: connv3 MT6639 power-on sequence done\n");
+}
+
+static void mtk_pcie_mt6985_phy_init(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct resource *res;
+	void __iomem *sif_base, *ckm_base, *pextpcfg, *srclken_rc;
+	u32 val;
+
+	/* SRCLKEN_RC (0x1c00d000): Subsystem 7 is PCIe (XO_BBCK2 SW_FPM vote) */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "srclken-rc");
+	if (res) {
+		srclken_rc = devm_ioremap(dev, res->start, resource_size(res));
+		if (srclken_rc) {
+			val = readl_relaxed(srclken_rc + 0x74);
+			val &= ~BIT(7);
+			writel_relaxed(val, srclken_rc + 0x74);
+
+			val = readl_relaxed(srclken_rc + 0x3c);
+			val = (val & ~0x38U) | 0x18U;
+			writel_relaxed(val, srclken_rc + 0x3c);
+			udelay(500);
+		}
+	}
+
+	/* PEXTPCFG_AO (0x112e0000): clear PCIe0 reset (bits 0..1) */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pextpcfg");
+	if (res) {
+		pextpcfg = devm_ioremap(dev, res->start, resource_size(res));
+		if (pextpcfg) {
+			writel_relaxed(0x3, pextpcfg + 0xc);
+			udelay(100);
+		}
+	}
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "phy-sif");
+	if (!res)
+		return;
+	sif_base = devm_ioremap(dev, res->start, resource_size(res));
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "phy-ckm");
+	if (!sif_base || !res)
+		return;
+	ckm_base = devm_ioremap(dev, res->start, resource_size(res));
+	if (!ckm_base)
+		return;
+
+	/* PEXTP_DIG_GLB_28: RG_XTP_PHY_CLKREQ_N_IN = GENMASK(13, 12) */
+	val = readl_relaxed(sif_base + 0x28);
+	val |= GENMASK(13, 12);
+	writel_relaxed(val, sif_base + 0x28);
+
+	/* PEXTP_DIG_GLB_50: clear RG_XTP_CKM_EN_L1S0 = BIT(13) */
+	val = readl_relaxed(sif_base + 0x50);
+	val &= ~BIT(13);
+	writel_relaxed(val, sif_base + 0x50);
+
+	/* XTP_CKM_DA_REG_3C: RG_CKM_PADCK_REQ = GENMASK(13, 12) */
+	val = readl_relaxed(ckm_base + 0x3c);
+	val |= GENMASK(13, 12);
+	writel_relaxed(val, ckm_base + 0x3c);
+
+	dev_info(dev, "MT6985: PCIe PHY GLB_28=%#x GLB_50=%#x CKM_3C=%#x\n",
+		 readl_relaxed(sif_base + 0x28),
+		 readl_relaxed(sif_base + 0x50),
+		 readl_relaxed(ckm_base + 0x3c));
+}
+
+static int mtk_pcie_power_up_mt6985(struct mtk_gen3_pcie *pcie)
+{
+	int err;
+
+	mtk_pcie_mt6985_connv3_power_on(pcie->dev);
+	err = mtk_pcie_power_up(pcie);
+	if (!err)
+		mtk_pcie_mt6985_phy_init(to_platform_device(pcie->dev));
+	return err;
+}
+
+static const struct mtk_gen3_pcie_pdata mtk_pcie_soc_mt6985 = {
+	.power_up = mtk_pcie_power_up_mt6985,
+	.phy_resets = {
+		.id[0] = "phy",
+		.num_resets = 1,
+	},
+	.sys_clk_rdy_time_us = 10,
+};
+
 static const struct of_device_id mtk_pcie_of_match[] = {
 	{ .compatible = "airoha,en7581-pcie", .data = &mtk_pcie_soc_en7581 },
 	{ .compatible = "mediatek,mt8192-pcie", .data = &mtk_pcie_soc_mt8192 },
+	{ .compatible = "mediatek,mt6985-pcie", .data = &mtk_pcie_soc_mt6985 },
 	{ .compatible = "mediatek,mt8196-pcie", .data = &mtk_pcie_soc_mt8196 },
 	{},
 };

@@ -7,6 +7,8 @@
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_gem.h>
+#include <linux/console.h>
+#include <linux/fb.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_framebuffer.h>
@@ -6662,6 +6664,21 @@ static int mtk_drm_bind(struct device *dev)
 
 	drm_client_setup(drm, NULL);
 
+	/*
+	 * On cold boot, the first fbcon modeset runs mtk_oddmr_prepare() before
+	 * mtk_disp_oddmr_config_overhead() populates ODDMR crop state. Run one
+	 * clean blank/unblank cycle immediately so early boot logs render upright.
+	 */
+	if (drm->fb_helper && drm->fb_helper->info) {
+		struct fb_info *info = drm->fb_helper->info;
+
+		console_lock();
+		fb_blank(info, FB_BLANK_POWERDOWN);
+		msleep(50);
+		fb_blank(info, FB_BLANK_UNBLANK);
+		console_unlock();
+	}
+
 	DDPINFO("%s-\n", __func__);
 
 	return 0;
@@ -7361,7 +7378,7 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	const __be32 *ranges = NULL;
 	bool mml_found = false;
 
-	pr_info("COROT r416 marker: complete MT6985 DRM, M12 panels and mi_disp\n");
+	pr_info("COROT r418 marker: complete MT6985 DRM, M12 panels and mi_disp\n");
 	disp_dbg_probe();
 	PanelMaster_probe();
 	DDPINFO("%s+\n", __func__);
