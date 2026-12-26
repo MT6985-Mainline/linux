@@ -1062,7 +1062,7 @@ online = vbus > 3600000;
 else
 online = false;
 
-dev_info(ddata->dev, "vbus_check: vbus=%u attach=%d\n", vbus,
+dev_dbg(ddata->dev, "vbus_check: vbus=%u attach=%d\n", vbus,
  atomic_read(&ddata->attach));
 
 if (online && !atomic_read(&ddata->attach))
